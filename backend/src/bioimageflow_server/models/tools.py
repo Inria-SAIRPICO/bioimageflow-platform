@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from bioimageflow_server.models.graph import ViewerSpec
 from bioimageflow_server.models.output_planning import OutputFileDeclaration
@@ -89,6 +95,16 @@ class ToolMetadata(BaseModel):
     environment: dict[str, Any] | None = None
     source_kind: Literal["package", "custom"] = "package"
     editable: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize_metadata(self, handler: SerializerFunctionWrapHandler):
+        # Leave the return type inferred so Pydantic retains the declared model
+        # fields in its serialization/OpenAPI schema.
+        data = handler(self)
+        # This nullable field is required, including inside persisted validation
+        # results serialized with exclude_none=True.
+        data["row_consumption"] = self.row_consumption
+        return data
 
     @model_validator(mode="after")
     def validate_row_consumption(self) -> "ToolMetadata":

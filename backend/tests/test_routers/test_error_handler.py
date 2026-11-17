@@ -12,6 +12,7 @@ from httpx import ASGITransport
 from bioimageflow_server.app import create_app
 from bioimageflow_server.models.tools import AppConfig
 from bioimageflow_server.services.tool_registry import ToolRegistryService
+from bioimageflow_server.services.workflow_store import WorkflowFormatRecoveryError
 
 pytestmark = pytest.mark.anyio
 
@@ -73,6 +74,28 @@ async def test_service_http_exception_is_logged(
     assert resp.json()["error"] == "service_unavailable"
     assert "HTTP 503 returned for GET /api/v1/test-service-failure" in caplog.text
     assert "service_unavailable" in caplog.text
+
+
+async def test_format_recovery_error_preserves_cause_and_specific_detail(caplog) -> None:
+    app = create_app(AppConfig(tool_registry=ToolRegistryService()))
+
+    @app.get("/api/v1/test-format-recovery")
+    async def _format_recovery() -> None:
+        try:
+            raise ValueError("validation.node_tools.files.row_consumption: Field required")
+        except ValueError as exc:
+            raise WorkflowFormatRecoveryError("Invalid root draft: demo/.bioimageflow/draft.json") from exc
+
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with caplog.at_level(logging.ERROR, logger="bioimageflow_server.app"):
+            response = await ac.get("/api/v1/test-format-recovery")
+
+    assert response.status_code == 503
+    assert response.json()["error"] == "workflow_format_recovery_required"
+    assert "demo/.bioimageflow/draft.json" in response.json()["detail"]
+    [record] = [r for r in caplog.records if r.name == "bioimageflow_server.app"]
+    assert record.exc_info is not None
+    assert "validation.node_tools.files.row_consumption: Field required" in caplog.text
 
 
 async def test_http_exception_preserves_declared_structured_details() -> None:

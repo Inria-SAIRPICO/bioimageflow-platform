@@ -7,6 +7,7 @@ import Textarea from 'primevue/textarea'
 import Tree from 'primevue/tree'
 import { useWorkflowStore, workflowRelativePath } from '@/stores/workflow'
 import { useSettingsStore } from '@/stores/settings'
+import { useErrorStore } from '@/stores/errors'
 import { api } from '@/api/client'
 import {
   applyWorkflowFormatMigrations,
@@ -341,7 +342,9 @@ onMounted(() => {
       pendingFormatPlanId.value = status.pending_plan_id ?? null
       formatDialogVisible.value = pendingFormatPlanId.value !== null
     })
-    .catch(() => undefined)
+    .catch((error) => {
+      useErrorStore().report({ kind: 'unknown', detail: `Could not inspect workflow formats: ${apiErrorMessage(error)}` })
+    })
   if (workflowStore.workflows.length === 0) {
     void workflowStore.fetchWorkflowTree().catch(() => workflowStore.fetchWorkflows())
   }
@@ -376,6 +379,7 @@ async function confirmFormatUpdate(): Promise<void> {
     window.dispatchEvent(new Event('bioimageflow:reconcile-workflow-recovery'))
   } catch (error) {
     formatUpdateError.value = apiErrorMessage(error)
+    useErrorStore().report({ kind: 'unknown', detail: `Workflow update failed: ${formatUpdateError.value}` })
   } finally {
     applyingFormatUpdate.value = false
   }

@@ -2,6 +2,16 @@
 
 Use **Workflows** to organize, copy, import, export, and delete saved workflows.
 
+## Update older workflows
+
+After an application upgrade, **Update workflows** may list saved workflows whose document format or editing state needs updating.
+This can include assigning a persistent workflow identity even when the graph already uses the current format.
+Choose **Update workflows** to confirm the update, or **Not now** to keep the files unchanged and the affected workflows unavailable.
+Original files are backed up under `<workspace>/.bioimageflow/backups/workflow-format/<plan-id>/` before replacement.
+
+If an update fails, its explanation remains in the dialog, error history and **Logger**.
+Keep the backups and recovery journal: after the cause is repaired, the application resumes an already-confirmed update on restart.
+
 ## Organize workflows
 
 Select a folder before clicking **New workflow** to create the workflow there.

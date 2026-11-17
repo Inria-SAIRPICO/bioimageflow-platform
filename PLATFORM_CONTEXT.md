@@ -105,6 +105,9 @@ Older saved workflows, root drafts, and nested snapshots are discovered by a wri
 Catalog and format discovery walk workspace folders freshly and stop at workflow.json boundaries, without traversing workflow-owned results or sources; one catalog operation reuses its own path snapshot.
 They remain byte-for-byte unchanged and unavailable until the user confirms the content-derived plan; current unrelated workflows remain usable.
 Confirmation first synchronizes exact backups under `<workspace>/.bioimageflow/backups/workflow-format/<plan-id>/`, then replaces all planned authorities through one forward-recoverable journal whose already-confirmed work is completed after restart.
+The complete payload set and planned saved/draft identities are validated before journaling/replacement, and required nullable tool metadata survives compact validation serialization.
+Replay can restore the former serializer's omitted DataFrame-tool `row_consumption` null only from the digest-verified original backup, preserving confirmed journal bytes, revisions and dirty baselines across repeated interruption.
+Format recovery errors identify the file, validation fields, plan and original location, retain the backend cause under `workflow_format_recovery_required`, and enter the frontend error history and Logger; format notices cover document identity and editing state as well as graph schema.
 
 Workflow IDs are immutable UUIDs stored in the platform document envelope, with mutable filesystem locations exposed separately as `relative_path`; folder IDs remain relative paths.
 Creation, import and duplication allocate fresh workflow identities; moves retain identity generations, accepted revisions, root/nested canvas registrations, undo histories and unsaved baselines while changing only physical location and path metadata.

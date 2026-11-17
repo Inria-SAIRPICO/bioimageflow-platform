@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
 from uuid import NAMESPACE_URL, uuid5
@@ -23,6 +24,38 @@ from bioimageflow_server.services.workflow_artifacts import artifact_hash
 
 class LegacyWorkflowMigrationError(ValueError):
     """Raised when an old document cannot be converted without guessing."""
+
+
+def restore_omitted_migration_nulls(
+    payload: dict[str, Any], source: dict[str, Any], error: ValidationError,
+) -> dict[str, Any]:
+    """Recover only required nulls lost by the former migration serializer.
+
+    The confirmed journal and exact source backup remain unchanged. Never infer
+    processing semantics or repair an unrelated validation failure.
+    """
+    restored = deepcopy(payload)
+    for issue in error.errors(include_input=False, include_url=False):
+        location = issue["loc"]
+        if (
+            issue["type"] != "missing"
+            or len(location) != 4
+            or location[:2] != ("validation", "node_tools")
+            or location[3] != "row_consumption"
+        ):
+            raise error
+        node_id = location[2]
+        original = source.get("validation", {}).get("node_tools", {}).get(node_id, {})
+        target = restored["validation"]["node_tools"][node_id]
+        if (
+            original.get("tool_type") != "DataFrameTool"
+            or "row_consumption" not in original
+            or original["row_consumption"] is not None
+            or target.get("tool_type") != "DataFrameTool"
+        ):
+            raise error
+        target["row_consumption"] = None
+    return restored
 
 
 def _read_object(path: Path) -> dict[str, Any]:

@@ -13,6 +13,7 @@ import {
 } from '@/sessions/canvasSessionRegistry'
 import { useUIStore } from '@/stores/ui'
 import { useWorkflowStore } from '@/stores/workflow'
+import { useLoggerStore } from '@/stores/logger'
 import { makeGraph } from '@/test-utils/graphFixtures'
 import WorkflowsPanel from '../WorkflowsPanel.vue'
 import type { WorkflowInfo } from '@/api/types'
@@ -251,6 +252,9 @@ describe('WorkflowsPanel', () => {
     expect(wrapper.get('[data-testid="workflow-format-dialog"]').isVisible()).toBe(true)
     expect(wrapper.get('[data-testid="workflow-format-error"]').text()).toBe(
       'Workflow files changed after the preview; review again.',
+    )
+    expect(useLoggerStore().entries.slice(-1)[0]?.message).toBe(
+      'Workflow update failed: Workflow files changed after the preview; review again.',
     )
   })
 

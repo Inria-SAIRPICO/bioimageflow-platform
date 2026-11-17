@@ -6,10 +6,15 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from bioimageflow_server.models.graph import GraphState
 from bioimageflow_server.models.nested_workflow_snapshot import NestedSnapshotOwner
 from bioimageflow_server.models.workflow import WorkflowCreate, WorkflowSaveBody
+from bioimageflow_server.models.workflow_draft import WorkflowDraftResponse
+from bioimageflow_server.models.tools import ToolMetadata
+from bioimageflow_server.models.validation import ValidationResult
+from bioimageflow_server.services.workflow_format import restore_omitted_migration_nulls
 from bioimageflow_server.services.workflow_artifacts import artifact_hash
 from bioimageflow_server.services.nested_workflow_snapshot import (
     NestedWorkflowSnapshotService,
@@ -94,10 +99,148 @@ def _write_draft(store, workflow_id, graph, base, *, dirty) -> None:
                 "updated_by": "frontend",
                 "dirty_against_saved": dirty,
                 "graph": graph,
-                "validation": {"valid": True, "node_statuses": {}, "errors": []},
+                "validation": {
+                    "valid": True, "node_statuses": {}, "errors": [],
+                    "node_tools": {"files": _dataframe_metadata()},
+                },
             }
         )
     )
+
+
+def _dataframe_metadata() -> dict:
+    return ToolMetadata(
+        name="Files", display_name="Files", package="example", package_version="1",
+        tool_type="DataFrameTool", row_consumption=None,
+    ).model_dump(mode="json")
+
+
+def test_old_confirmed_journal_restores_only_backup_proven_nulls_and_resumes(
+    tmp_path, monkeypatch,
+) -> None:
+    store = _store(tmp_path)
+    info = store.create_workflow(WorkflowCreate(name="demo"))
+    path = Path(info.path)
+    graph = store.get_workflow(info.id).graph
+    snapshot = NestedWorkflowSnapshotService(lambda: store).open_snapshot(
+        NestedSnapshotOwner(kind="root", canvas_id=f"workflow:{info.id}", workflow_id=info.id),
+        "child", graph,
+    )
+    snapshot_path = store.workspace_dir / ".bioimageflow/nested-workflow-snapshots" / f"{snapshot.session_id}.json"
+    raw_snapshot = json.loads(snapshot_path.read_text())
+    raw_snapshot["graph"] = _downgrade(raw_snapshot["graph"])
+    raw_snapshot["validation"]["node_tools"] = {"files": _dataframe_metadata()}
+    snapshot_path.write_text(json.dumps(raw_snapshot))
+    raw = json.loads(path.read_text())
+    raw.pop("workflow_id")
+    raw["platform_document_version"] = 1
+    draft_graph = graph.model_dump(mode="json")
+    draft_graph["display_name"] = "Unsaved edit"
+    _write_draft(store, info.id, draft_graph, raw["artifact_hash"], dirty=True)
+    path.write_text(json.dumps(raw))
+    draft_path = path.parent / ".bioimageflow/draft.json"
+    old_draft = json.loads(draft_path.read_text())
+    old_draft["workflow_id"] = "demo"
+    draft_path.write_text(json.dumps(old_draft))
+    originals = {p: p.read_bytes() for p in (path, draft_path, snapshot_path)}
+
+    _plan, targets, _pending, _errors = store._plan_schema_v2_workflows()
+    # Reproduce the old serializer's confirmed transaction, including its digest.
+    for target in targets:
+        if target["kind"] in {"root_draft", "nested_snapshot"}:
+            target["target_payload"]["validation"]["node_tools"]["files"].pop("row_consumption")
+            serialized = json.dumps(target["target_payload"], indent=2, sort_keys=True) + "\n"
+            target["target_digest"] = "sha256:" + hashlib.sha256(serialized.encode()).hexdigest()
+    plan_id = store._prepare_format_targets(targets)
+    store._create_schema_v2_backups(plan_id, targets)
+    journal = {"version": 2, "confirmed": True, "plan_id": plan_id, "targets": targets}
+    store._write_schema_v2_json(store._schema_v2_migration_journal_path, journal)
+    journal_bytes = store._schema_v2_migration_journal_path.read_bytes()
+    saved = next(t for t in targets if t["kind"] == "saved_workflow")
+    store._write_schema_v2_json(path, saved["target_payload"])
+    identity = saved["target_payload"]["workflow_id"]
+
+    writer = store._write_schema_v2_json
+
+    def interrupt(destination, payload):
+        if destination == snapshot_path:
+            raise OSError("interrupted after repaired draft")
+        writer(destination, payload)
+
+    monkeypatch.setattr(store, "_write_schema_v2_json", interrupt)
+    with pytest.raises(OSError, match="interrupted after repaired draft"):
+        store.recover_workflow_format_migration()
+    repaired_draft = draft_path.read_bytes()
+    assert store._schema_v2_migration_journal_path.read_bytes() == journal_bytes
+    restarted = _store(tmp_path)
+    restarted.recover_workflow_format_migration()
+
+    assert not restarted._schema_v2_migration_journal_path.exists()
+    assert draft_path.read_bytes() == repaired_draft
+    draft = json.loads(repaired_draft)
+    assert draft["workflow_id"] == identity
+    assert draft["graph"]["display_name"] == "Unsaved edit"
+    assert draft["draft_revision"] == 4
+    assert draft["dirty_against_saved"] is True
+    assert draft["validation"]["node_tools"]["files"]["row_consumption"] is None
+    assert json.loads(snapshot_path.read_text())["validation"]["node_tools"]["files"]["row_consumption"] is None
+    for source, content in originals.items():
+        target = next(t for t in targets if store.workspace_dir / t["path"] == source)
+        backup = store.workspace_dir / target["backup_path"]
+        assert backup.read_bytes() == content
+    assert restarted.workflow_format_status().pending_plan_id is None
+
+
+def test_invalid_late_target_is_diagnosed_before_any_migration_write(tmp_path) -> None:
+    store = _store(tmp_path)
+    info = store.create_workflow(WorkflowCreate(name="demo"))
+    path = Path(info.path)
+    raw = json.loads(path.read_text())
+    raw["graph"] = _downgrade(raw["graph"])
+    path.write_text(json.dumps(raw))
+    _write_draft(store, info.id, raw["graph"], raw["artifact_hash"], dirty=False)
+    _plan, targets, _pending, _errors = store._plan_schema_v2_workflows()
+    draft = next(t for t in targets if t["kind"] == "root_draft")
+    draft["target_payload"]["validation"]["node_tools"]["files"]["row_consumption"] = "mapped"
+    serialized = json.dumps(draft["target_payload"], indent=2, sort_keys=True) + "\n"
+    draft["target_digest"] = "sha256:" + hashlib.sha256(serialized.encode()).hexdigest()
+    plan_id = store._prepare_format_targets(targets)
+    original = {store.workspace_dir / t["path"]: (store.workspace_dir / t["path"]).read_bytes() for t in targets}
+
+    with pytest.raises(WorkflowMoveRecoveryError) as caught:
+        store._commit_format_targets(plan_id, targets)
+
+    message = str(caught.value)
+    assert "demo/.bioimageflow/draft.json" in message
+    assert "validation.node_tools.files" in message
+    assert "DataFrameTool metadata must use null row_consumption" in message
+    assert plan_id in message
+    assert {p: p.read_bytes() for p in original} == original
+    assert not store._schema_v2_migration_journal_path.exists()
+    assert not (store.workspace_dir / ".bioimageflow/backups/workflow-format").exists()
+
+
+@pytest.mark.parametrize("unproven", ["absent", "processing", "other_error"])
+def test_old_journal_null_repair_refuses_unproven_or_unrelated_failure(unproven):
+    metadata = _dataframe_metadata()
+    source = {"validation": {"valid": True, "node_tools": {"files": metadata}}}
+    payload = deepcopy(source)
+    payload["validation"]["node_tools"]["files"].pop("row_consumption")
+    if unproven == "absent":
+        metadata.pop("row_consumption")
+    elif unproven == "processing":
+        metadata.update(tool_type="ProcessingTool", row_consumption="mapped")
+    else:
+        payload["validation"].pop("valid")
+    with pytest.raises(ValidationError) as failure:
+        ValidationResult.model_validate(payload["validation"])
+    # The editing-document error includes the outer validation location.
+    issues = [{**issue, "loc": ("validation", *issue["loc"])} for issue in failure.value.errors()]
+    error = ValidationError.from_exception_data(WorkflowDraftResponse.__name__, issues)
+    before = deepcopy(payload)
+    with pytest.raises(ValidationError):
+        restore_omitted_migration_nulls(payload, source, error)
+    assert payload == before
 
 
 def test_migrates_recursive_saved_clean_dirty_and_nested_snapshot_truth(tmp_path) -> None:

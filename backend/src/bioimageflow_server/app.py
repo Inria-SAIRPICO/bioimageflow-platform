@@ -198,6 +198,7 @@ from bioimageflow_server.services.tool_environments import ToolEnvironmentServic
 from bioimageflow_server.services.tool_hot_reload import ToolHotReloadService
 from bioimageflow_server.services.tool_registry import ToolRegistryService
 from bioimageflow_server.services.workflow_store import (
+    WorkflowFormatRecoveryError,
     WorkflowIdentityConflictError,
     WorkflowMoveRecoveryError,
     WorkflowStoreService,
@@ -891,8 +892,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     workspace_mutation_request_lock = asyncio.Lock()
 
-    def _workflow_move_recovery_response(exc: WorkflowMoveRecoveryError) -> JSONResponse:
-        body = ErrorResponse(error="workflow_move_recovery_required", detail=str(exc))
+    def _workflow_move_recovery_response(request: Request, exc: WorkflowMoveRecoveryError) -> JSONResponse:
+        code = (
+            "workflow_format_recovery_required"
+            if isinstance(exc, WorkflowFormatRecoveryError)
+            else "workflow_move_recovery_required"
+        )
+        body = ErrorResponse(error=code, detail=str(exc))
+        error = HTTPException(status_code=503, detail=body.model_dump())
+        error.__cause__ = exc
+        _log_http_exception(request, error, body)
         return JSONResponse(status_code=503, content=body.model_dump())
 
     @app.middleware("http")
@@ -904,7 +913,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 store = _current_workflow_store()
                 await _install_pending_demos(store)
             except WorkflowMoveRecoveryError as exc:
-                return _workflow_move_recovery_response(exc)
+                return _workflow_move_recovery_response(request, exc)
         if request.method not in {"POST", "PUT", "PATCH", "DELETE"} or not (
             request.url.path.startswith("/api/v1/")
         ):
@@ -922,7 +931,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             try:
                 _current_workflow_store().ensure_workflow_mutations_available()
             except WorkflowMoveRecoveryError as exc:
-                return _workflow_move_recovery_response(exc)
+                return _workflow_move_recovery_response(request, exc)
             return await call_next(request)
 
     @app.middleware("http")
@@ -932,7 +941,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         try:
             selected_store = _current_workflow_store()
         except WorkflowMoveRecoveryError as exc:
-            return _workflow_move_recovery_response(exc)
+            return _workflow_move_recovery_response(request, exc)
         expected_workspace = request.headers.get("X-BioImageFlow-Workspace")
         if expected_workspace is not None and (
             Path(expected_workspace).expanduser().resolve(strict=False)
@@ -993,19 +1002,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         request: Request,
         exc: WorkflowMoveRecoveryError,
     ) -> JSONResponse:
-        return await http_exception_handler(
-            request,
-            HTTPException(
-                status_code=503,
-                detail=cast(
-                    Any,
-                    {
-                        "error": "workflow_move_recovery_required",
-                        "detail": str(exc),
-                    },
-                ),
-            ),
-        )
+        return _workflow_move_recovery_response(request, exc)
 
     @app.exception_handler(WorkflowIdentityConflictError)
     async def workflow_identity_conflict_exception_handler(

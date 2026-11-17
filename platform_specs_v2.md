@@ -387,6 +387,12 @@ New workflow creation loads the accepted backend graph, retaining its slash-free
 Every New entry point follows the Workflows panel selection until Create submission; a workflow row selects its parent and no selection selects the root.
 Submission captures workspace and parent path through completion and conflict retry; an absent or changed destination is refused rather than recreated or silently replaced with the root.
 The confirmed, byte-backed-up format migration assigns UUIDs once and remaps mutable saved, draft, nested, preference and registry references using captured old-path/generation ownership.
+Format notices describe saved-document and editing-state upgrades, including persistent identity, rather than asserting that every affected graph is schema v1.
+Migration validates every proposed payload and its planned saved/draft ownership before creating the recovery journal or replacing any authority; replay also validates all remaining targets before publication.
+Required nullable tool metadata, including DataFrame-tool `row_consumption: null`, survives compact serialization of draft and nested validation results without weakening input validation.
+Recovery of an already-confirmed journal written by the former null-omitting serializer may restore only missing DataFrame-tool `row_consumption` nulls proven by the digest-verified original backup.
+That deterministic repair preserves the confirmed journal, exact backups, graph, draft revisions and dirty baseline, accepts its already-repaired bytes after another interruption, and never infers processing-tool row semantics or repairs unrelated validation failures.
+Invalid-payload errors report the authority, target path, validation fields, plan and original location with a retained backend traceback and the distinct `workflow_format_recovery_required` code.
 A migration-only receipt supports browser recovery reconciliation; unattributable or reused-path recovery remains an explicit conflict and is never attached by current path alone.
 The receipt is retired after reconciliation and never enables path-addressed workflow requests.
 Browser recovery storage uses canonical workspace path, workflow UUID and generation as its durable key; legacy unscoped records remain unresolved until ownership is proven or the user explicitly selects a destination.

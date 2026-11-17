@@ -1680,6 +1680,9 @@ Three levels of error display:
 **System errors:** A global error indicator (icon in the top bar). The indicator is visible whenever one or more errors have occurred. Clicking it opens a sliding panel showing the error history. Each error entry includes timestamp, type, and message, and can be dismissed individually (cross button). Auto-dismiss for transient WebSocket reconnections.
 
 All user-facing error surfaces preserve specific backend error detail ahead of generic HTTP-client status text, render structured validation locations in readable form, and keep their text selectable for copying even inside canvas, draggable panel, toast, and dialog regions.
+Workflow-format inspection and update failures are also retained in the frontend error history and Logger.
+Format-migration payload failures identify the affected authority and file, validation field locations, plan and original-file location; backend HTTP logs preserve the chained cause, including failures returned from the recovery middleware.
+Format recovery uses `workflow_format_recovery_required`, separately from workflow-move recovery.
 
 ### 3.12 Settings Panel
 

@@ -86,6 +86,7 @@ from bioimageflow_server.services.workflow_format import (
     normalize_legacy_workflow_document,
     normalize_legacy_workflow_draft,
     workflow_format_error,
+    restore_omitted_migration_nulls,
 )
 from bioimageflow_server.services.tool_registry import ToolRegistryService
 from bioimageflow_server.services.workflow_archive import (
@@ -130,6 +131,10 @@ class WorkflowGenerationLedgerError(RuntimeError):
 
 class WorkflowMoveRecoveryError(RuntimeError):
     """Raised when an interrupted workflow move cannot be trusted or completed."""
+
+
+class WorkflowFormatRecoveryError(WorkflowMoveRecoveryError):
+    """An interrupted workflow-format transaction needs recovery."""
 
 
 class WorkflowIdentityConflictError(ValueError):
@@ -562,7 +567,7 @@ class WorkflowStoreService:
         """Fence ordinary writes while an interrupted identity move is pending."""
 
         if self._schema_v2_migration_journal_path.is_file():
-            raise WorkflowMoveRecoveryError(
+            raise WorkflowFormatRecoveryError(
                 "A confirmed workflow-format transaction must recover before workspace mutation"
             )
 
@@ -2293,7 +2298,7 @@ class WorkflowStoreService:
                     status="migrated",
                     workflow_id=workflow_id,
                     path=str(self._path_for(workflow_id)),
-                    detail="Updated the saved workflow and editing state to schema v2.",
+                    detail="Updated the saved workflow identity, document format and editing state.",
                     backup_paths=[
                         backup
                         for target, backup in zip([target for target in targets if target["source_digest"] is not None], all_backups, strict=True)
@@ -2317,6 +2322,7 @@ class WorkflowStoreService:
         self, plan_id: str, targets: list[dict[str, Any]],
         *, before_journal: Callable[[], None] | None = None,
     ) -> None:
+        self._validate_schema_v2_targets(targets, plan_id=plan_id, backed_up=False)
         self._create_schema_v2_backups(plan_id, targets)
         if before_journal is not None:
             before_journal()
@@ -2336,21 +2342,21 @@ class WorkflowStoreService:
     def _migration_target_path(self, relative: str, kind: str) -> Path:
         label = Path(relative)
         if label.is_absolute() or ".." in label.parts or not label.parts:
-            raise WorkflowMoveRecoveryError("Migration target escapes its authority")
+            raise WorkflowFormatRecoveryError("Migration target escapes its authority")
         if relative.startswith(".bioimageflow/migration-external/"):
             expected = f".bioimageflow/migration-external/{kind}.json"
             if relative != expected or kind not in self._identity_migration_external_paths:
-                raise WorkflowMoveRecoveryError("Migration external target is not configured")
+                raise WorkflowFormatRecoveryError("Migration external target is not configured")
             return self._identity_migration_external_paths[kind]
         destination = self.workspace_dir / label
         if not destination.resolve(strict=False).is_relative_to(self.workspace_dir.resolve(strict=False)):
-            raise WorkflowMoveRecoveryError("Migration target escapes workspace")
+            raise WorkflowFormatRecoveryError("Migration target escapes workspace")
         return destination
 
     def _schema_v2_target(self, path: Path, payload: dict[str, Any], *, kind: str | None = None) -> dict[str, Any]:
         actual_kind = self._schema_v2_target_kind(path)
         if kind is not None and actual_kind != kind:
-            raise WorkflowMoveRecoveryError("Migration target kind does not match configured authority")
+            raise WorkflowFormatRecoveryError("Migration target kind does not match configured authority")
         try:
             label = path.relative_to(self.workspace_dir).as_posix()
         except ValueError:
@@ -2399,7 +2405,7 @@ class WorkflowStoreService:
                 pass
             else:
                 return "nested_snapshot"
-        raise WorkflowMoveRecoveryError(
+        raise WorkflowFormatRecoveryError(
             f"Schema-v2 migration target is not an authorized workflow artifact: {path}"
         )
 
@@ -2416,7 +2422,7 @@ class WorkflowStoreService:
             or not isinstance(raw.get("plan_id"), str)
             or not isinstance(raw.get("targets"), list)
         ):
-            raise WorkflowMoveRecoveryError(f"Cannot trust schema-v2 migration journal: {path}")
+            raise WorkflowFormatRecoveryError(f"Cannot trust schema-v2 migration journal: {path}")
         _workflow_format_plan_directory(raw["plan_id"])
         self._apply_schema_v2_targets(raw["targets"], plan_id=raw["plan_id"])
         with self._workflow_generations_guard:
@@ -2456,13 +2462,13 @@ class WorkflowStoreService:
                 / _workflow_format_plan_directory(plan_id)
             )
             if not backup.resolve(strict=False).is_relative_to(expected_root.resolve(strict=False)):
-                raise WorkflowMoveRecoveryError(
+                raise WorkflowFormatRecoveryError(
                     "Schema-v2 migration backup escapes its plan directory"
                 )
             self._ensure_directory_durable(backup.parent)
             if backup.exists():
                 if backup.read_bytes() != content:
-                    raise WorkflowMoveRecoveryError(
+                    raise WorkflowFormatRecoveryError(
                         f"Schema-v2 migration backup collision: {backup}"
                     )
                 continue
@@ -2489,6 +2495,29 @@ class WorkflowStoreService:
         *,
         plan_id: str,
     ) -> None:
+        writes = self._validate_schema_v2_targets(targets, plan_id=plan_id, backed_up=True)
+        for destination, payload, current_digest in writes:
+            actual_digest = (
+                f"sha256:{hashlib.sha256(destination.read_bytes()).hexdigest()}"
+                if destination.is_file() else None
+            )
+            if actual_digest != current_digest:
+                raise WorkflowFormatRecoveryError(
+                    f"Workflow format migration source changed after validation: {destination}"
+                )
+            self._write_schema_v2_json(destination, payload)
+
+    def _validate_schema_v2_targets(
+        self, targets: list[Any], *, plan_id: str, backed_up: bool,
+    ) -> list[tuple[Path, dict[str, Any], str | None]]:
+        """Validate the complete transaction before publishing any authority."""
+        writes: list[tuple[Path, dict[str, Any], str | None]] = []
+        planned_identities = {
+            target["path"]: target.get("target_payload", {}).get("workflow_id")
+            for target in targets
+            if isinstance(target, dict) and target.get("kind") == "saved_workflow"
+            and isinstance(target.get("target_payload"), dict) and isinstance(target.get("path"), str)
+        }
         for target in targets:
             if not isinstance(target, dict) or set(target) != {
                 "kind",
@@ -2498,14 +2527,14 @@ class WorkflowStoreService:
                 "target_payload",
                 "target_digest",
             }:
-                raise WorkflowMoveRecoveryError("Cannot trust schema-v2 migration target")
+                raise WorkflowFormatRecoveryError("Cannot trust schema-v2 migration target")
             relative = Path(str(target["path"]))
             if relative.is_absolute() or ".." in relative.parts or not relative.parts:
-                raise WorkflowMoveRecoveryError("Schema-v2 migration target escapes workspace")
+                raise WorkflowFormatRecoveryError("Schema-v2 migration target escapes workspace")
             destination = self._migration_target_path(str(target["path"]), str(target["kind"]))
             kind = self._schema_v2_target_kind(destination)
             if target["kind"] != kind:
-                raise WorkflowMoveRecoveryError(
+                raise WorkflowFormatRecoveryError(
                     "Schema-v2 migration target kind does not match its authority"
                 )
             backup = self.workspace_dir / str(target["backup_path"])
@@ -2520,34 +2549,59 @@ class WorkflowStoreService:
                 not backup.resolve(strict=False).is_relative_to(
                     expected_backup_root.resolve(strict=False)
                 )
-                or (target["source_digest"] is not None and not backup.is_file())
+                or (backed_up and target["source_digest"] is not None and not backup.is_file())
             ):
-                raise WorkflowMoveRecoveryError("Schema-v2 migration backup is missing or unsafe")
-            source_digest = f"sha256:{hashlib.sha256(backup.read_bytes()).hexdigest()}" if target["source_digest"] is not None else None
+                raise WorkflowFormatRecoveryError("Schema-v2 migration backup is missing or unsafe")
+            source = backup if backed_up else destination
+            if not backed_up:
+                actual_digest = (
+                    f"sha256:{hashlib.sha256(destination.read_bytes()).hexdigest()}"
+                    if destination.is_file() else None
+                )
+                if actual_digest != target["source_digest"] or (
+                    target["source_digest"] is None and destination.exists()
+                ):
+                    raise WorkflowFormatPlanStaleError(
+                        f"Workflow files changed after the format update preview: {destination}; review again."
+                    )
+            source_digest = f"sha256:{hashlib.sha256(source.read_bytes()).hexdigest()}" if target["source_digest"] is not None else None
             if source_digest != target["source_digest"]:
-                raise WorkflowMoveRecoveryError(
+                raise WorkflowFormatRecoveryError(
                     "Schema-v2 migration backup digest does not match its source"
                 )
             payload = target["target_payload"]
             if not isinstance(payload, dict):
-                raise WorkflowMoveRecoveryError("Schema-v2 migration payload is invalid")
+                raise WorkflowFormatRecoveryError("Schema-v2 migration payload is invalid")
             expected_digest = f"sha256:{hashlib.sha256(_schema_v2_json_bytes(payload)).hexdigest()}"
             if target["target_digest"] != expected_digest:
-                raise WorkflowMoveRecoveryError(
+                raise WorkflowFormatRecoveryError(
                     "Schema-v2 migration target digest does not match its payload"
                 )
             try:
                 if kind == "saved_workflow":
                     validated = WorkflowDocument.model_validate(payload)
-                elif kind == "root_draft":
-                    validated = WorkflowDraftResponse.model_validate(payload)
-                    workflow_path = destination.parent.parent / "workflow.json"
-                    workflow_id = str(json.loads(workflow_path.read_text())["workflow_id"])
-                    if validated.workflow_id != workflow_id:
-                        raise ValueError("Draft workflow identity does not match its path")
-                elif kind == "nested_snapshot":
-                    validated = NestedWorkflowSnapshotResponse.model_validate(payload)
-                    if validated.session_id != UUID(destination.stem):
+                elif kind in {"root_draft", "nested_snapshot"}:
+                    model = WorkflowDraftResponse if kind == "root_draft" else NestedWorkflowSnapshotResponse
+                    try:
+                        validated = model.model_validate(payload)
+                    except ValidationError as exc:
+                        if not backed_up or source_digest is None:
+                            raise
+                        payload = restore_omitted_migration_nulls(payload, json.loads(source.read_text()), exc)
+                        validated = model.model_validate(payload)
+                        logger.warning(
+                            "Restored required null tool metadata from the exact migration backup for %s",
+                            destination,
+                        )
+                    if kind == "root_draft":
+                        workflow_path = destination.parent.parent / "workflow.json"
+                        label = workflow_path.relative_to(self.workspace_dir).as_posix()
+                        workflow_id = planned_identities.get(label)
+                        if workflow_id is None:
+                            workflow_id = json.loads(workflow_path.read_text()).get("workflow_id")
+                        if validated.workflow_id != workflow_id:
+                            raise ValueError("Draft workflow identity does not match its path")
+                    elif validated.session_id != UUID(destination.stem):
                         raise ValueError("Snapshot session identity does not match its path")
                 else:
                     self._validate_identity_metadata_payload(kind, payload)
@@ -2556,30 +2610,40 @@ class WorkflowStoreService:
                     raise ValueError("Migration target graph is not canonical schema v2")
                 normalized = validated.model_dump(mode="json", by_alias=True, exclude_none=True) if validated is not None else payload
                 if kind in {"saved_workflow", "root_draft"} and source_digest is not None:
-                    source_payload = json.loads(backup.read_text())
+                    source_payload = json.loads(source.read_text())
                     source_payload["workflow_id"] = payload["workflow_id"]
                     if source_payload == payload:
                         normalized = payload
             except (ValidationError, ValueError) as exc:
-                raise WorkflowMoveRecoveryError(
-                    f"Schema-v2 migration {kind} payload is invalid"
+                reason = (
+                    "; ".join(
+                        f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}"
+                        for issue in exc.errors(include_input=False, include_url=False)
+                    ) if isinstance(exc, ValidationError) else str(exc)
+                )
+                raise WorkflowFormatRecoveryError(
+                    f"Workflow format migration {kind} payload is invalid: {destination}. {reason}. "
+                    f"Plan: {plan_id}. Original: {source}. "
+                    "The update stopped; retain the backups and recovery journal for retry after repair."
                 ) from exc
             if normalized != payload:
-                raise WorkflowMoveRecoveryError(
-                    f"Schema-v2 migration {kind} payload is not canonical"
+                raise WorkflowFormatRecoveryError(
+                    f"Workflow format migration {kind} payload is not canonical: {destination}. Plan: {plan_id}"
                 )
             current_digest = (
                 f"sha256:{hashlib.sha256(destination.read_bytes()).hexdigest()}"
                 if destination.is_file()
                 else None
             )
-            if current_digest == target["target_digest"]:
+            repaired_digest = f"sha256:{hashlib.sha256(_schema_v2_json_bytes(payload)).hexdigest()}"
+            if current_digest == repaired_digest:
                 continue
-            if current_digest != target["source_digest"]:
-                raise WorkflowMoveRecoveryError(
-                    "Schema-v2 migration source changed after confirmation"
+            if current_digest not in {target["source_digest"], target["target_digest"]}:
+                raise WorkflowFormatRecoveryError(
+                    f"Workflow format migration source changed after confirmation: {destination}. Plan: {plan_id}"
                 )
-            self._write_schema_v2_json(destination, payload)
+            writes.append((destination, payload, current_digest))
+        return writes
 
     def _write_schema_v2_json(self, path: Path, payload: dict[str, Any]) -> None:
         self._ensure_directory_durable(path.parent)
@@ -2737,7 +2801,7 @@ class WorkflowStoreService:
                 status="pending",
                 workflow_id=workflow_id,
                 path=str(self._path_for(workflow_id)),
-                detail="This workflow must be updated to schema v2 before it can be opened.",
+                detail="This workflow needs a saved-document or editing-state format update (including persistent workflow identity) before it can be opened.",
             )
             for workflow_id in sorted(pending_ids)
         )

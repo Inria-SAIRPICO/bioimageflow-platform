@@ -88,6 +88,22 @@ def test_tool_metadata_requires_row_consumption_field():
         )
 
 
+def test_dataframe_metadata_keeps_required_null_in_compact_validation_payload():
+    from bioimageflow_server.models.validation import ValidationResult
+
+    metadata = ToolMetadata(
+        name="Files", display_name="Files", package="example", package_version="1",
+        tool_type="DataFrameTool", row_consumption=None,
+    )
+    validation = ValidationResult(valid=True, node_tools={"files": metadata})
+    payload = validation.model_dump(mode="json", exclude_none=True)
+    assert payload["node_tools"]["files"]["row_consumption"] is None
+    assert ValidationResult.model_validate(payload) == validation
+    schema = ToolMetadata.model_json_schema(mode="serialization")
+    assert "row_consumption" in schema["required"]
+    assert "tool_type" in schema["properties"]
+
+
 @pytest.mark.parametrize(
     ("tool_type", "row_consumption"),
     [("ProcessingTool", None), ("DataFrameTool", "mapped")],
