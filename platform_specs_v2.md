@@ -415,6 +415,9 @@ Duplicate UUIDs remain unavailable until explicit copy resolution selects an exa
 That operation uses synchronized backups and a forward-recoverable journal to assign the selected directory a fresh UUID, preserving its content, results and root draft revision/baseline; other copies remain unchanged.
 The Review copies UI requires affected editors to close, and backend active-run guards remain authoritative.
 Moves are refused while affected local or managed execution owns storage; external movement during an active run reports unavailable storage without retargeting the engine.
+Before copy-identity resolution, workflow/folder moves or deletion consult the storage-owner veto, the backend holds local execution admission and refreshes affected nonterminal Direct/Wetlands entries through their existing live adapters.
+This refresh runs outside workflow/snapshot filesystem locks and uses the coordinator's ordinary per-execution observation lock and revisioned persistence, so a completed local run need not wait for the background polling interval before an idle mutation can proceed.
+Unrelated workflows and managed runs are not refreshed by this local mutation path; absent adapters, active observations and observation failures retain the storage veto rather than inferring completion from an idle manager.
 
 The platform keeps an atomic, revisioned execution registry under the active workspace, separate from graphs and cache storage.
 The registry is an index and presentation cache rather than authority for managed run state.

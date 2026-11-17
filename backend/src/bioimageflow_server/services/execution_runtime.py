@@ -561,6 +561,24 @@ class ExecutionCoordinator:
         snapshot = await asyncio.to_thread(self.registry.get, execution_id)
         return self._with_actions(snapshot)
 
+    async def refresh_local_storage_owners(self, workflow_ids: list[str]) -> None:
+        """Reconcile attached local owners before an idle storage mutation.
+
+        Polling may lag local completion. Only an existing adapter can settle
+        that observation; missing adapters and managed runs remain untouched.
+        The caller holds local execution admission, without filesystem locks.
+        """
+        if not workflow_ids:
+            return
+        affected = set(workflow_ids)
+        for snapshot in await asyncio.to_thread(self.registry.non_terminal):
+            if (
+                snapshot.workflow_id in affected
+                and snapshot.backend in {"direct", "wetlands"}
+                and snapshot.execution_id in self._adapters
+            ):
+                await self._refresh_once(snapshot.execution_id)
+
     async def list(
         self,
         *,

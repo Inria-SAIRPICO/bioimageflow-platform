@@ -129,6 +129,7 @@ from bioimageflow_server.routers.workflows import (
     get_connection_manager as workflows_get_connection_manager,
     get_execution_manager as workflows_get_execution_manager,
     get_execution_registry as workflows_get_execution_registry,
+    get_execution_coordinator as workflows_get_execution_coordinator,
     get_workflow_store as workflows_get_workflow_store,
     get_workflow_source_service,
     get_viewer_preference_store as workflows_get_viewer_preference_store,
@@ -1130,6 +1131,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app.dependency_overrides[tools_get_workflow_store] = _current_workflow_store
     app.dependency_overrides[workflows_get_execution_manager] = lambda: execution_manager
     app.dependency_overrides[workflows_get_execution_registry] = lambda: distributed_registry
+    app.dependency_overrides[workflows_get_execution_coordinator] = lambda: distributed_coordinator
     app.dependency_overrides[workflows_get_settings] = _live_settings
     app.dependency_overrides[workflows_get_connection_manager] = lambda: ws_manager
     app.dependency_overrides[get_demo_workflow_service] = lambda: DemoWorkflowService(

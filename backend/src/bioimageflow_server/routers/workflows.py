@@ -83,6 +83,7 @@ from bioimageflow_server.services.viewer_preferences import (
 )
 from bioimageflow_server.services.execution import ExecutionConflictError
 from bioimageflow_server.services.execution_registry import ExecutionRegistry
+from bioimageflow_server.services.execution_runtime import ExecutionCoordinator
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 logger = logging.getLogger(__name__)
@@ -98,6 +99,10 @@ def get_execution_manager() -> Any | None:
 
 
 def get_execution_registry() -> ExecutionRegistry | None:
+    return None
+
+
+def get_execution_coordinator() -> ExecutionCoordinator | None:
     return None
 
 
@@ -406,8 +411,11 @@ async def resolve_workflow_identity_copy(
     execution_manager: Any | None = Depends(get_execution_manager),
     execution_registry: ExecutionRegistry | None = Depends(get_execution_registry),
     connection_manager: Any | None = Depends(get_connection_manager),
+    execution_coordinator: ExecutionCoordinator | None = Depends(get_execution_coordinator),
 ) -> WorkflowInfo:
     async with _idle_mutation_lease(execution_manager):
+        if execution_coordinator is not None:
+            await execution_coordinator.refresh_local_storage_owners([body.expected_workflow_id])
         _ensure_workflow_storage_unowned(execution_registry, [body.expected_workflow_id])
         try:
             result = store.resolve_identity_copy(
@@ -492,10 +500,13 @@ async def rename_folder(
     ),
     viewer_preferences: ViewerPreferenceStore | None = Depends(get_viewer_preference_store),
     execution_registry: ExecutionRegistry | None = Depends(get_execution_registry),
+    execution_coordinator: ExecutionCoordinator | None = Depends(get_execution_coordinator),
 ) -> WorkflowFolderInfo | JSONResponse:
     _ensure_unlocked(execution_manager)
     async with _idle_mutation_lease(execution_manager):
         try:
+            if execution_coordinator is not None:
+                await execution_coordinator.refresh_local_storage_owners(store.workflow_names_in_folder(path))
             snapshot_mutation = (
                 nested_snapshot_service.snapshot_mutation()
                 if nested_snapshot_service is not None
@@ -562,10 +573,13 @@ async def delete_folder(
     ),
     viewer_preferences: ViewerPreferenceStore | None = Depends(get_viewer_preference_store),
     execution_registry: ExecutionRegistry | None = Depends(get_execution_registry),
+    execution_coordinator: ExecutionCoordinator | None = Depends(get_execution_coordinator),
 ) -> Any:
     _ensure_unlocked(execution_manager)
     async with _idle_mutation_lease(execution_manager):
         try:
+            if execution_coordinator is not None:
+                await execution_coordinator.refresh_local_storage_owners(store.workflow_names_in_folder(path))
             snapshot_mutation = (
                 nested_snapshot_service.snapshot_mutation()
                 if nested_snapshot_service is not None
@@ -1083,9 +1097,12 @@ async def delete_workflow(
     ),
     viewer_preferences: ViewerPreferenceStore | None = Depends(get_viewer_preference_store),
     execution_registry: ExecutionRegistry | None = Depends(get_execution_registry),
+    execution_coordinator: ExecutionCoordinator | None = Depends(get_execution_coordinator),
 ) -> WorkflowDeleteResponse:
     _ensure_unlocked(execution_manager)
     async with _idle_mutation_lease(execution_manager):
+        if execution_coordinator is not None:
+            await execution_coordinator.refresh_local_storage_owners([name])
         try:
             _ensure_workflow_storage_unowned(execution_registry, [name])
             identity_generation = _delete_workflow_with_snapshots(
@@ -1142,9 +1159,12 @@ async def patch_workflow(
     ),
     viewer_preferences: ViewerPreferenceStore | None = Depends(get_viewer_preference_store),
     execution_registry: ExecutionRegistry | None = Depends(get_execution_registry),
+    execution_coordinator: ExecutionCoordinator | None = Depends(get_execution_coordinator),
 ) -> WorkflowInfo | JSONResponse:
     _ensure_unlocked(execution_manager)
     async with _idle_mutation_lease(execution_manager):
+        if execution_coordinator is not None:
+            await execution_coordinator.refresh_local_storage_owners([name])
         try:
             snapshot_mutation = (
                 nested_snapshot_service.snapshot_mutation()

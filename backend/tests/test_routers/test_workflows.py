@@ -28,9 +28,14 @@ from bioimageflow_server.routers.execution import (
 from bioimageflow_server.routers.workflow_drafts import (
     get_workflow_draft_service as drafts_get_workflow_draft_service,
 )
-from bioimageflow_server.routers.workflows import get_execution_registry
+from bioimageflow_server.routers.workflows import get_execution_registry, get_execution_coordinator
 from bioimageflow_server.services import workflow_draft as workflow_draft_service
 from bioimageflow_server.services.execution import ExecutionManager, NullEventBus
+from bioimageflow_server.models.execution import ExecutionContext
+from bioimageflow_server.models.execution_runtime import ExecutionSnapshot
+from bioimageflow_server.services.execution_registry import ExecutionRegistry
+from bioimageflow_server.services.execution_runtime import ExecutionCoordinator
+from bioimageflow_server.services.distributed_execution_integration import LocalExecutionManagerAdapter
 from bioimageflow_server.services.nested_workflow_snapshot import (
     NestedWorkflowSnapshotService,
     RootWorkflowSnapshotMove,
@@ -159,6 +164,8 @@ async def _client(
     connection_manager: _ConnectionManager | None = None,
     deployment_mode: str = "desktop",
     execution_registry: Any | None = None,
+    execution_coordinator: ExecutionCoordinator | None = None,
+    execution_manager: ExecutionManager | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
     registry = ToolRegistryService()
     store = WorkflowStoreService(
@@ -170,7 +177,7 @@ async def _client(
         AppConfig(
             tool_registry=registry,
             workflow_store=store,
-            execution_manager=_ExecutionManager(is_running=is_running),
+            execution_manager=execution_manager or _ExecutionManager(is_running=is_running),
             storage_path=tmp_path / "bif_data",
             connection_manager=connection_manager,  # type: ignore[arg-type]
             deployment_mode=deployment_mode,
@@ -178,6 +185,8 @@ async def _client(
     )
     if execution_registry is not None:
         app.dependency_overrides[get_execution_registry] = lambda: execution_registry
+    if execution_coordinator is not None:
+        app.dependency_overrides[get_execution_coordinator] = lambda: execution_coordinator
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
@@ -437,6 +446,64 @@ async def test_identity_copy_resolution_refuses_active_storage_owner(
     assert response.status_code == 423
     assert (store.root_dir / "copy" / "workflow.json").read_bytes() == before
     assert store.workflow_format_status().identity_conflicts
+
+
+@pytest.mark.parametrize("operation", ["copy", "move", "folder_move", "delete", "folder_delete"])
+async def test_storage_mutation_refreshes_completed_local_owner_before_veto(
+    tmp_path: Path, operation: str,
+) -> None:
+    tools = ToolRegistryService()
+    store = WorkflowStoreService(tmp_path / "workflows", tools)
+    created = store.create_workflow(WorkflowCreate(name="project/original"))
+    manager = ExecutionManager(NullEventBus(), tools)
+    context = ExecutionContext(
+        execution_id=f"run_{uuid4().hex}", workflow_id=created.id, draft_revision=4,
+    )
+    manager._retained_statuses[context.execution_id] = "running"
+    registry = ExecutionRegistry(tmp_path)
+    coordinator = ExecutionCoordinator(
+        registry, reconnector=lambda snapshot: pytest.fail("Must not reconnect"),
+        capability_provider=lambda: {}, poll_interval=3600,
+    )
+    await coordinator.register(
+        ExecutionSnapshot(
+            execution_id=context.execution_id, workflow_id=created.id,
+            backend="direct", target_id="local", state="running",
+        ),
+        LocalExecutionManagerAdapter(manager, context, asyncio.get_running_loop(), tmp_path / "bundle"),
+    )
+    # Stop the background poll deterministically, then finish the local run.
+    # A successful mutation must observe its adapter, not wait for a timer.
+    await coordinator.close()
+    manager._retained_statuses[context.execution_id] = "succeeded"
+    assert registry.get(context.execution_id).state == "running"
+
+    if operation == "copy":
+        shutil.copytree(store.workflow_dir(created.id), store.root_dir / "copy")
+        conflict = store.workflow_format_status().identity_conflicts[0]
+        copied = next(item for item in conflict.copies if item.relative_path == "copy")
+    async for client in _client(
+        tmp_path, execution_registry=registry, execution_coordinator=coordinator,
+        execution_manager=manager,
+    ):
+        if operation == "copy":
+            response = await client.post("/api/v1/workflows/identity-copies/resolve", json={
+                "relative_path": copied.relative_path, "expected_workflow_id": created.id,
+                "expected_document_hash": copied.document_hash,
+            })
+        elif operation == "move":
+            response = await client.patch(f"/api/v1/workflows/{created.id}", json={
+                "action": "update", "folder": "archive",
+            })
+        elif operation == "folder_move":
+            response = await client.patch("/api/v1/workflows/folders/project", json={"new_path": "archive"})
+        elif operation == "delete":
+            response = await client.delete(f"/api/v1/workflows/{created.id}")
+        else:
+            response = await client.request("DELETE", "/api/v1/workflows/folders/project", json={"policy": "delete_children"})
+    assert response.status_code in {200, 204}, response.text
+    assert registry.get(context.execution_id).state == "succeeded"
+    assert registry.non_terminal() == []
 
 
 async def test_identity_copy_resolution_fences_workspace_and_publishes_new_uuid(tmp_path: Path) -> None:

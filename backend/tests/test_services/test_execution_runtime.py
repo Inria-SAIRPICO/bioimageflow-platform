@@ -259,6 +259,40 @@ class _FakeHandle:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("backend", ["direct", "wetlands"])
+@pytest.mark.parametrize("state", ["succeeded", "failed", "cancelled", "running", "unreachable"])
+async def test_storage_owner_refresh_preserves_live_local_authority(
+    tmp_path: Path, backend: str, state: str,
+) -> None:
+    registry = ExecutionRegistry(tmp_path)
+    owner = registry.save(_snapshot(backend=backend, state="running"))
+    unrelated = registry.save(_snapshot(execution_id="other", workflow_id="other", backend="direct", state="running"))
+    remote = registry.save(_snapshot(execution_id="remote", state="running"))
+    missing = registry.save(_snapshot(execution_id="missing", backend="direct", state="running"))
+    coordinator = ExecutionCoordinator(
+        registry, reconnector=lambda snapshot: pytest.fail("No reconnection during mutation"),
+        capability_provider=lambda: {}, poll_interval=3600,
+    )
+    handle = _FakeHandle()
+    await coordinator.attach(owner.execution_id, SubmittedRunAdapter(handle), publish_initial=False)
+    # Freeze polling so completion cannot reach the registry by a timer.
+    await coordinator.close()
+    handle.status = state if state != "unreachable" else "succeeded"
+    handle.fail_refresh = state == "unreachable"
+    for ignored in (unrelated, remote):
+        coordinator._adapters[ignored.execution_id] = SubmittedRunAdapter(_FakeHandle(fail_refresh=True))
+
+    await coordinator.refresh_local_storage_owners(["demo"])
+
+    refreshed = registry.get(owner.execution_id)
+    assert refreshed.state == ("running" if state == "unreachable" else state)
+    assert refreshed.observation.reachable is (state != "unreachable")
+    assert refreshed.terminal is (state in {"succeeded", "failed", "cancelled"})
+    for ignored in (unrelated, remote, missing):
+        assert registry.get(ignored.execution_id) == ignored
+
+
+@pytest.mark.anyio
 @pytest.mark.distributed
 async def test_coordinator_reconnects_without_resubmission_and_cancels(tmp_path: Path) -> None:
     registry = ExecutionRegistry(tmp_path)
