@@ -6,19 +6,16 @@ See [Choose Input Data](choose-input-data.md) before adding your own files.
 ## Install the desktop application
 
 Download the launcher for your operating system from the [release page](https://github.com/Inria-SAIRPICO/bioimageflow-platform/releases), extract it to a stable location, and launch it while connected to the internet.
-Use **Applications** (or `~/Applications`) on macOS, a folder such as `%LOCALAPPDATA%\Programs\BioImageFlow` on Windows, or `~/Applications/BioImageFlow` on Linux.
-Keep the extracted package together and outside temporary folders such as Downloads.
-Choose the launcher linked in the release notes, rather than the source-code ZIP.
+Standard locations are `/Applications` or `~/Applications` on macOS, `%LOCALAPPDATA%\Programs\BioImageFlow` on Windows, or `~/Applications/BioImageFlow` on Linux.
 
 The first launch asks where to install the application, then downloads and prepares it.
-Accept the suggested installation folder unless you need another disk.
 Setup can take several minutes; keep the launcher open while progress is displayed.
 
 ```{note}
 **What is stored where, and what happens during updates?**
 
 The launcher, application, and your analysis files have separate locations.
-Here `~` means your home folder (`C:\Users\<you>` on Windows).
+Here `~` means your home folder (`C:\Users\<your-username>` on Windows, `/Users/<your-username>` on macOS and `/home/<your-username>` on Linux).
 
 | Files | Default location | When updating |
 |---|---|---|

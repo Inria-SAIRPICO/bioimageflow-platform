@@ -10,16 +10,16 @@ It combines the [BioImageFlow](https://github.com/Inria-SAIRPICO/bioimageflow) w
 Download the launcher for your operating system from the [BioImageFlow releases](https://github.com/Inria-SAIRPICO/bioimageflow-platform/releases).
 The launcher installs a verified application release and prepares its isolated environment.
 
-Follow [Getting Started](https://bioimageflow-platform.readthedocs.io/latest/user/) to install BioImageFlow, run the bundled **Fish Analysis** demo, and inspect its results.
+Follow [Getting Started](https://bioimageflow-platform.readthedocs.io/en/latest/user/index.html) to install BioImageFlow, run the bundled **Fish Analysis** demo, and inspect its results.
 
 ## Documentation
 
-The complete documentation is published at <https://bioimageflow-platform.readthedocs.io/latest/>.
+The complete documentation is published at <https://bioimageflow-platform.readthedocs.io/>.
 
-- [Getting Started](https://bioimageflow-platform.readthedocs.io/latest/user/) covers installation and the first workflow run.
-- [Interface Tour](https://bioimageflow-platform.readthedocs.io/latest/user/interface.html) introduces the canvas, panels, menus, and run controls.
-- [Build a Workflow](https://bioimageflow-platform.readthedocs.io/latest/user/build-workflows.html) explains the main editing workflow.
-- [Developer Guide](https://bioimageflow-platform.readthedocs.io/latest/developer/) collects contributor and maintainer references.
+- [Getting Started](https://bioimageflow-platform.readthedocs.io/en/latest/user/) covers installation and the first workflow run.
+- [Interface Tour](https://bioimageflow-platform.readthedocs.io/en/latest/user/interface.html) introduces the canvas, panels, menus, and run controls.
+- [Build a Workflow](https://bioimageflow-platform.readthedocs.io/en/latest/user/build-workflows.html) explains the main editing workflow.
+- [Developer Guide](https://bioimageflow-platform.readthedocs.io/en/latest/developer/) collects contributor and maintainer references.
 
 ## Development
 
